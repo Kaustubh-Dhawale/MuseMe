@@ -28,6 +28,27 @@ interface ProgressContextValue {
 
 const ProgressContext = createContext<ProgressContextValue | null>(null);
 
+// Mirror of the mock backend for static hosting (e.g. GitHub Pages),
+// where /api/progress doesn't exist.
+const STORAGE_KEY = "museme-progress";
+
+function readLocal(): UserProgress | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? { ...DEFAULT_PROGRESS, ...JSON.parse(raw) } : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocal(progress: UserProgress): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(progress));
+  } catch {
+    /* storage may be unavailable (private mode) — in-memory still works */
+  }
+}
+
 function todayISO(): string {
   return new Date().toISOString().slice(0, 10);
 }
@@ -47,12 +68,16 @@ export function ProgressProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     fetch("/api/progress")
-      .then((res) => res.json())
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
       .then((data: UserProgress) => {
         if (!cancelled) setProgress(data);
       })
       .catch(() => {
-        /* fall back to defaults — the app still works in-memory */
+        const local = readLocal();
+        if (!cancelled && local) setProgress(local);
       })
       .finally(() => {
         if (!cancelled) setReady(true);
@@ -65,6 +90,7 @@ export function ProgressProvider({ children }: { children: React.ReactNode }) {
   const save = useCallback((updater: (prev: UserProgress) => UserProgress) => {
     setProgress((prev) => {
       const next = updater(prev);
+      writeLocal(next);
       saveQueue.current = saveQueue.current.then(() =>
         fetch("/api/progress", {
           method: "PUT",
